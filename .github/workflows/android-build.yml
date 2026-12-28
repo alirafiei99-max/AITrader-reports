@@ -36,11 +36,63 @@ jobs:
           unzip -q AITraderAndroid_CloudBuild.zip -d android_project
           SETTINGS=$(find android_project -name settings.gradle -o -name settings.gradle.kts | head -n 1)
           if [ -z "$SETTINGS" ]; then
-            echo "Android project settings.gradle not found"
+            echo "Project settings not found"
             exit 1
           fi
           PROJECT_DIR=$(dirname "$SETTINGS")
           echo "PROJECT_DIR=$PROJECT_DIR" >> $GITHUB_ENV
+
+      - name: Fix Java and Kotlin targets
+        run: |
+          python3 - "$PROJECT_DIR/app/build.gradle" <<'PY'
+          import re
+          import sys
+
+          path = sys.argv[1]
+          with open(path, encoding="utf-8") as f:
+              s = f.read()
+
+          java_block = """compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }"""
+
+          kotlin_block = """kotlinOptions {
+                  jvmTarget = '17'
+              }"""
+
+          def replace_block(text, name, replacement):
+              pattern = r'(?m)^([ \t]*)' + name + r'\s*\{[^{}]*\}'
+              match = re.search(pattern, text)
+              if match:
+                  indent = match.group(1)
+                  replacement = replacement.replace('\n', '\n' + indent)
+                  return re.sub(pattern, lambda m: replacement, text, count=1)
+              return None
+
+          result = replace_block(s, 'compileOptions', java_block)
+          if result is None:
+              result = re.sub(
+                  r'(?m)^([ \t]*)android\s*\{',
+                  lambda m: m.group(0) + '\n    ' + java_block.replace('\n', '\n    '),
+                  s, count=1
+              )
+          else:
+              result = result
+
+          result2 = replace_block(result, 'kotlinOptions', kotlin_block)
+          if result2 is None:
+              result2 = re.sub(
+                  r'(?m)^([ \t]*)android\s*\{',
+                  lambda m: m.group(0) + '\n    ' + kotlin_block.replace('\n', '\n    '),
+                  result, count=1
+              )
+
+          with open(path, 'w', encoding="utf-8") as f:
+              f.write(result2)
+
+          print("Java and Kotlin targets set to 17")
+          PY
 
       - name: Build APK
         run: |
