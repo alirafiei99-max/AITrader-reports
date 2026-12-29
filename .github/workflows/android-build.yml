@@ -1,4 +1,3 @@
-
 name: Build AITrader Android APK
 
 on:
@@ -34,13 +33,13 @@ jobs:
         run: |
           mkdir -p android_project
           unzip -q AITraderAndroid_CloudBuild.zip -d android_project
-          SETTINGS=$(find android_project -name settings.gradle -o -name settings.gradle.kts | head -n 1)
+          SETTINGS=$(find android_project \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)
           if [ -z "$SETTINGS" ]; then
             echo "Project settings not found"
             exit 1
           fi
           PROJECT_DIR=$(dirname "$SETTINGS")
-          echo "PROJECT_DIR=$PROJECT_DIR" >> $GITHUB_ENV
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
       - name: Fix Java and Kotlin targets
         run: |
@@ -52,14 +51,14 @@ jobs:
           with open(path, encoding="utf-8") as f:
               s = f.read()
 
-          java_block = """compileOptions {
+          java_block = '''compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
                   targetCompatibility JavaVersion.VERSION_17
-              }"""
+              }'''
 
-          kotlin_block = """kotlinOptions {
+          kotlin_block = '''kotlinOptions {
                   jvmTarget = '17'
-              }"""
+              }'''
 
           def replace_block(text, name, replacement):
               pattern = r'(?m)^([ \t]*)' + name + r'\s*\{[^{}]*\}'
@@ -77,8 +76,6 @@ jobs:
                   lambda m: m.group(0) + '\n    ' + java_block.replace('\n', '\n    '),
                   s, count=1
               )
-          else:
-              result = result
 
           result2 = replace_block(result, 'kotlinOptions', kotlin_block)
           if result2 is None:
@@ -94,15 +91,43 @@ jobs:
           print("Java and Kotlin targets set to 17")
           PY
 
-      - name: Build APK
+      - name: Decode release keystore
+        env:
+          AI_KEYSTORE_BASE64: ${{ secrets.AI_KEYSTORE_BASE64 }}
         run: |
-          cd "$PROJECT_DIR"
-          gradle --no-daemon assembleDebug
+          if [ -z "$AI_KEYSTORE_BASE64" ]; then
+            echo "Missing GitHub secret: AI_KEYSTORE_BASE64"
+            exit 1
+          fi
+          KEYSTORE_PATH="$RUNNER_TEMP/aitrader-release.jks"
+          printf '%s' "$AI_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          test -s "$KEYSTORE_PATH"
+          echo "AI_KEYSTORE_FILE=$KEYSTORE_PATH" >> "$GITHUB_ENV"
 
-      - name: Upload APK
+      - name: Build Debug and signed Release APKs
+        env:
+          AI_KEYSTORE_FILE: ${{ runner.temp }}/aitrader-release.jks
+          AI_KEYSTORE_PASSWORD: ${{ secrets.AI_KEYSTORE_PASSWORD }}
+          AI_KEY_PASSWORD: ${{ secrets.AI_KEY_PASSWORD }}
+        run: |
+          if [ -z "$AI_KEYSTORE_PASSWORD" ] || [ -z "$AI_KEY_PASSWORD" ]; then
+            echo "Missing one or more signing password secrets"
+            exit 1
+          fi
+          cd "$PROJECT_DIR"
+          gradle --no-daemon assembleDebug assembleRelease
+
+      - name: Upload APKs
         uses: actions/upload-artifact@v4
         with:
-          name: AITrader-debug-apk
-          path: '**/build/outputs/apk/debug/*.apk'
+          name: AITrader-Android-APKs
+          path: |
+            **/build/outputs/apk/debug/*.apk
+            **/build/outputs/apk/release/*.apk
           if-no-files-found: error
           retention-days: 14
+
+      - name: Remove temporary keystore
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/aitrader-release.jks"
